@@ -3,6 +3,7 @@ package pubsub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -13,6 +14,14 @@ type SimpleQueueType int
 const (
 	Durable SimpleQueueType = iota
 	Transient
+)
+
+type AckType int
+
+const (
+	Ack AckType = iota
+	NackRequeue
+	NackDiscard
 )
 
 func PublishJSON[T any](ch *amqp.Channel, exchange, key string, val T) error {
@@ -38,7 +47,7 @@ func DeclareAndBind(
 	d := queueType == Durable
 	ad := queueType == Transient
 	e := queueType == Transient
-	q, err := channel.QueueDeclare(queueName, d, ad, e, false, nil)
+	q, err := channel.QueueDeclare(queueName, d, ad, e, false, amqp.Table{"x-dead-letter-exchange": "peril_dlx"})
 	if err != nil {
 		return nil, amqp.Queue{}, err
 	}
@@ -55,7 +64,7 @@ func SubscribeJSON[T any](
 	queueName,
 	key string,
 	queueType SimpleQueueType, // an enum to represent "durable" or "transient"
-	handler func(T),
+	handler func(T) AckType,
 ) error {
 	channel, queue, err := DeclareAndBind(conn, exchange, queueName, key, queueType)
 	if err != nil {
@@ -82,8 +91,18 @@ func SubscribeJSON[T any](
 				log.Printf("could not unmarshal message: %v", err)
 				continue
 			}
-			handler(b)
-			message.Ack(false)
+			switch handler(b) {
+			case Ack:
+				message.Ack(false)
+				fmt.Println("Ack")
+			case NackDiscard:
+				message.Nack(false, false)
+				fmt.Println("NackDiscard")
+			case NackRequeue:
+				message.Nack(false, true)
+				fmt.Println("NackRequeue")
+			}
+
 		}
 	}()
 

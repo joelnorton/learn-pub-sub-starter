@@ -36,7 +36,24 @@ func main() {
 		handlerPause(gs),
 	)
 	if err != nil {
-		log.Fatalf("could not subscribe to ExchangePerilDirect: %v", err)
+		log.Fatalf("could not subscribe to ExchangePerilDirect Pause: %v", err)
+	}
+
+	err = pubsub.SubscribeJSON(
+		conn,
+		routing.ExchangePerilTopic,
+		routing.WarRecognitionsPrefix,
+		routing.WarRecognitionsPrefix+".*",
+		pubsub.Durable,
+		handlerWar(gs),
+	)
+	if err != nil {
+		log.Fatalf("could not subscribe to ExchangePerilDirect War: %v", err)
+	}
+
+	publishCh, err := conn.Channel()
+	if err != nil {
+		log.Fatalf("could not create channel: %v", err)
 	}
 
 	err = pubsub.SubscribeJSON(
@@ -45,15 +62,10 @@ func main() {
 		routing.ArmyMovesPrefix+"."+gs.Player.Username,
 		routing.ArmyMovesPrefix+".*",
 		pubsub.Transient,
-		handlerMove(gs),
+		handlerMove(gs, publishCh),
 	)
 	if err != nil {
-		log.Fatalf("could not subscribe to pause: %v", err)
-	}
-
-	publishCh, err := conn.Channel()
-	if err != nil {
-		log.Fatalf("could not create channel: %v", err)
+		log.Fatalf("could not subscribe to ExchangePerilTopic Topic: %v", err)
 	}
 
 userInputLoop:
@@ -94,16 +106,52 @@ userInputLoop:
 	}
 }
 
-func handlerPause(gs *gamelogic.GameState) func(routing.PlayingState) {
-	return func(ps routing.PlayingState) {
+func handlerPause(gs *gamelogic.GameState) func(routing.PlayingState) pubsub.AckType {
+	return func(ps routing.PlayingState) pubsub.AckType {
 		defer fmt.Print("> ")
 		gs.HandlePause(ps)
+		return pubsub.Ack
 	}
 }
 
-func handlerMove(gs *gamelogic.GameState) func(gamelogic.ArmyMove) {
-	return func(move gamelogic.ArmyMove) {
+func handlerMove(gs *gamelogic.GameState, channel *amqp.Channel) func(gamelogic.ArmyMove) pubsub.AckType {
+	return func(move gamelogic.ArmyMove) pubsub.AckType {
 		defer fmt.Print("> ")
-		gs.HandleMove(move)
+		outcome := gs.HandleMove(move)
+		if outcome == gamelogic.MoveOutComeSafe {
+			return pubsub.Ack
+		}
+		if outcome == gamelogic.MoveOutcomeMakeWar {
+			topic := fmt.Sprintf("%s.%s", routing.WarRecognitionsPrefix, move.Player.Username)
+			data := gamelogic.RecognitionOfWar{Attacker: move.Player, Defender: gs.GetPlayerSnap()}
+			err := pubsub.PublishJSON(channel, routing.ExchangePerilTopic, topic, data)
+			if err != nil {
+				return pubsub.NackRequeue
+			}
+			return pubsub.Ack
+		}
+		if outcome == gamelogic.MoveOutcomeSamePlayer {
+			return pubsub.NackDiscard
+		}
+		return pubsub.NackDiscard
+	}
+}
+
+func handlerWar(gs *gamelogic.GameState) func(gamelogic.RecognitionOfWar) pubsub.AckType {
+	return func(rw gamelogic.RecognitionOfWar) pubsub.AckType {
+		defer fmt.Print("> ")
+		o, _, _ := gs.HandleWar(rw)
+		switch o {
+		case gamelogic.WarOutcomeNotInvolved:
+			return pubsub.NackRequeue
+		case gamelogic.WarOutcomeNoUnits:
+			return pubsub.NackDiscard
+		case gamelogic.WarOutcomeOpponentWon, gamelogic.WarOutcomeYouWon, gamelogic.WarOutcomeDraw:
+			return pubsub.Ack
+		default:
+			fmt.Println("Invalid Outcome")
+			return pubsub.NackDiscard
+
+		}
 	}
 }
