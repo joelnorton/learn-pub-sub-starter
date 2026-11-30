@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"strconv"
 	"time"
 
 	"github.com/bootdotdev/learn-pub-sub-starter/internal/gamelogic"
@@ -97,7 +98,20 @@ userInputLoop:
 		case "help":
 			gamelogic.PrintClientHelp()
 		case "spam":
-			fmt.Println("Spamming not allowed yet!")
+			if len(s) < 2 {
+				fmt.Println("Spamming requires a number")
+				continue
+			}
+			c, err := strconv.Atoi(s[1])
+			if err != nil {
+				fmt.Println("Spamming requires a number")
+				continue
+			}
+			for i := 0; i < c; i++ {
+				message := gamelogic.GetMaliciousLog()
+				pubsub.PublishGameLog(publishCh, routing.GameLog{Message: message, Username: gs.Player.Username, CurrentTime: time.Now()})
+			}
+
 		case "quit", "exit":
 			gamelogic.PrintQuit()
 			break userInputLoop

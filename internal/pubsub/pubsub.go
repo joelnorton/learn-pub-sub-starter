@@ -138,6 +138,7 @@ func subscribe[T any](
 		return fmt.Errorf("could not declare and bind queue: %v", err)
 	}
 
+	ch.Qos(10, 0, false)
 	msgs, err := ch.Consume(
 		queue.Name, // queue
 		"",         // consumer
