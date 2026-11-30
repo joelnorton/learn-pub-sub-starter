@@ -27,11 +27,17 @@ func main() {
 
 	gamelogic.PrintServerHelp()
 
-	_, topicQueue, err := pubsub.DeclareAndBind(conn, routing.ExchangePerilTopic, routing.GameLogSlug, "game_logs.*", pubsub.Durable)
+	err = pubsub.SubscribeGob(
+		conn,
+		routing.ExchangePerilTopic,
+		routing.GameLogSlug,
+		routing.GameLogSlug+".*",
+		pubsub.Durable,
+		handlerWriteLog(),
+	)
 	if err != nil {
-		log.Fatalf("could not bind topic: %v", err)
+		log.Fatalf("could not starting consuming logs: %v", err)
 	}
-	fmt.Printf("Queue %v declared and bound!\n", topicQueue.Name)
 
 userInputLoop:
 	for {
@@ -59,5 +65,18 @@ userInputLoop:
 		default:
 			fmt.Println("Unknown command")
 		}
+	}
+}
+
+func handlerWriteLog() func(routing.GameLog) pubsub.AckType {
+	return func(gamelog routing.GameLog) pubsub.AckType {
+		defer fmt.Print("> ")
+
+		err := gamelogic.WriteLog(gamelog)
+		if err != nil {
+			fmt.Printf("error writing log: %v\n", err)
+			return pubsub.NackRequeue
+		}
+		return pubsub.Ack
 	}
 }

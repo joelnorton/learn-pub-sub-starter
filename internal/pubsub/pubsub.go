@@ -1,11 +1,13 @@
 package pubsub
 
 import (
+	"bytes"
 	"context"
+	"encoding/gob"
 	"encoding/json"
 	"fmt"
-	"log"
 
+	"github.com/bootdotdev/learn-pub-sub-starter/internal/routing"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -58,20 +60,85 @@ func DeclareAndBind(
 	return channel, q, nil
 }
 
+func PublishGob[T any](ch *amqp.Channel, exchange, key string, val T) error {
+	var encoded bytes.Buffer
+	enc := gob.NewEncoder(&encoded)
+	err := enc.Encode(val)
+	if err != nil {
+		return err
+	}
+	return ch.PublishWithContext(context.Background(), exchange, key, false, false, amqp.Publishing{ContentType: "application/gob", Body: encoded.Bytes()})
+}
+
+func PublishGameLog(ch *amqp.Channel, log routing.GameLog) error {
+	key := fmt.Sprintf("%s.%s", routing.GameLogSlug, log.Username)
+
+	return PublishGob(ch, routing.ExchangePerilTopic, key, log)
+}
+
 func SubscribeJSON[T any](
 	conn *amqp.Connection,
 	exchange,
 	queueName,
 	key string,
-	queueType SimpleQueueType, // an enum to represent "durable" or "transient"
+	queueType SimpleQueueType,
 	handler func(T) AckType,
 ) error {
-	channel, queue, err := DeclareAndBind(conn, exchange, queueName, key, queueType)
+	return subscribe[T](
+		conn,
+		exchange,
+		queueName,
+		key,
+		queueType,
+		handler,
+		func(data []byte) (T, error) {
+			var target T
+			err := json.Unmarshal(data, &target)
+			return target, err
+		},
+	)
+}
+
+func SubscribeGob[T any](
+	conn *amqp.Connection,
+	exchange,
+	queueName,
+	key string,
+	queueType SimpleQueueType,
+	handler func(T) AckType,
+) error {
+	return subscribe[T](
+		conn,
+		exchange,
+		queueName,
+		key,
+		queueType,
+		handler,
+		func(data []byte) (T, error) {
+			buffer := bytes.NewBuffer(data)
+			decoder := gob.NewDecoder(buffer)
+			var target T
+			err := decoder.Decode(&target)
+			return target, err
+		},
+	)
+}
+
+func subscribe[T any](
+	conn *amqp.Connection,
+	exchange,
+	queueName,
+	key string,
+	queueType SimpleQueueType,
+	handler func(T) AckType,
+	unmarshaller func([]byte) (T, error),
+) error {
+	ch, queue, err := DeclareAndBind(conn, exchange, queueName, key, queueType)
 	if err != nil {
-		return err
+		return fmt.Errorf("could not declare and bind queue: %v", err)
 	}
 
-	messages, err := channel.Consume(
+	msgs, err := ch.Consume(
 		queue.Name, // queue
 		"",         // consumer
 		false,      // auto-ack
@@ -81,30 +148,26 @@ func SubscribeJSON[T any](
 		nil,        // args
 	)
 	if err != nil {
-		return err
+		return fmt.Errorf("could not consume messages: %v", err)
 	}
+
 	go func() {
-		defer channel.Close()
-		for message := range messages {
-			var b T
-			if err := json.Unmarshal(message.Body, &b); err != nil {
-				log.Printf("could not unmarshal message: %v", err)
+		defer ch.Close()
+		for msg := range msgs {
+			target, err := unmarshaller(msg.Body)
+			if err != nil {
+				fmt.Printf("could not unmarshal message: %v\n", err)
 				continue
 			}
-			switch handler(b) {
+			switch handler(target) {
 			case Ack:
-				message.Ack(false)
-				fmt.Println("Ack")
+				msg.Ack(false)
 			case NackDiscard:
-				message.Nack(false, false)
-				fmt.Println("NackDiscard")
+				msg.Nack(false, false)
 			case NackRequeue:
-				message.Nack(false, true)
-				fmt.Println("NackRequeue")
+				msg.Nack(false, true)
 			}
-
 		}
 	}()
-
 	return nil
 }
